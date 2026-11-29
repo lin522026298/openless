@@ -106,6 +106,13 @@ async fn native_openai_realtime_records_before_setup_and_reuses_shared_insertion
         assert!(prompt.contains("OpenLess"));
         assert!(prompt.contains("简体"));
         assert!(prompt.contains("# Realtime audio dictation"));
+        assert_eq!(prompt.matches("history-fixture-").count(), 40);
+        assert!(
+            prompt.find("history-fixture-40.").unwrap()
+                < prompt.find("history-fixture-01.").unwrap()
+        );
+        assert!(!prompt.contains("history-fixture-41."));
+        assert!(!prompt.contains("unused-raw-history"));
         assert_eq!(setup["session"]["reasoning"]["effort"], "low");
         setup_sent.send(()).unwrap();
         setup_allowed.await.unwrap();
@@ -185,9 +192,28 @@ async fn native_openai_realtime_records_before_setup_and_reuses_shared_insertion
     prefs.chinese_script_preference = ChineseScriptPreference::Simplified;
     prefs.stable_transcription_enabled = false;
     prefs.cursor_context_enabled = true;
+    prefs.polish_context_window_minutes = 120;
+    prefs.polish_context_max_turns = 40;
+    prefs.multimodal_history_enabled = true;
+    let active_style = prefs.active_style_pack_id.clone();
     backend
         .update_settings(prefs, SettingsUpdateOptions::STRICT, &NoopSettingsRuntime)
         .unwrap();
+    let history_store = openless_core::HistoryStore::at_data_dir(&data_dir);
+    let now = chrono::Utc::now();
+    for index in (1..=41).rev() {
+        let session = serde_json::from_value(json!({
+            "id": format!("prior-dictation-{index}"),
+            "createdAt": (now - chrono::Duration::minutes(45 + index)).to_rfc3339(),
+            "rawTranscript": "unused-raw-history",
+            "finalText": format!("history-fixture-{index:02}."),
+            "mode": "structured",
+            "stylePackId": active_style,
+            "insertStatus": "inserted"
+        }))
+        .unwrap();
+        history_store.append_with_retention(session, 1, None).unwrap();
+    }
     backend.add_vocabulary("OpenLess".to_owned(), None).unwrap();
     backend.start().await.unwrap();
     let mut events = backend.subscribe();
@@ -213,7 +239,7 @@ async fn native_openai_realtime_records_before_setup_and_reuses_shared_insertion
     assert_eq!(result.inserted, DictationInsertStatus::Inserted);
     assert_eq!(result.duration_ms, 1_000);
     let history = backend.list_history().unwrap();
-    assert_eq!(history.len(), 1);
+    assert_eq!(history.len(), 42);
     assert_eq!(history[0].final_text, SIMPLIFIED);
     assert!(history[0].error_code.is_none());
     let mut final_count = 0;
