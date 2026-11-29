@@ -5295,6 +5295,7 @@ impl TauriTextInsertionSession {
                 }
                 openless_core::shared_types::WindowsInsertionMode::Paste => {
                     let backend = Arc::clone(&self.backend);
+                    let target = self.insertion_target.clone();
                     let observe = self.context.insertion.observe_edits;
                     let restore = self.context.insertion.restore_clipboard_after_paste;
                     let shortcut = self.context.insertion.paste_shortcut;
@@ -5315,7 +5316,11 @@ impl TauriTextInsertionSession {
                             },
                             || {
                                 let inserter = crate::insertion::TextInserter::new();
-                                inserter.insert_guarded(&text, restore, shortcut, None, || true)
+                                inserter.insert_guarded(&text, restore, shortcut, None, || {
+                                    crate::selection::windows_dictation_paste_target_has_focus(
+                                        &target,
+                                    )
+                                })
                             },
                         )
                     })

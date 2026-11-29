@@ -972,10 +972,59 @@ pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionT
     reactivate_insertion_target(target, true)
 }
 
-/// Ordinary dictation retains stable app-level macOS activation; selection replacement
-/// continues to require its captured control before the full source/range validation.
+/// Windows dictation uses the captured foreground control while it is responsive.
+/// macOS retains app-level activation for ordinary dictation.
 pub(crate) fn reactivate_dictation_insertion_target(target: &SelectionInsertionTarget) -> bool {
-    reactivate_insertion_target(target, false)
+    #[cfg(target_os = "windows")]
+    {
+        let Some(captured) = target.windows else {
+            return false;
+        };
+        // Bringing a cross-process window to the top can synchronously wait on
+        // its message queue. Plain dictation can finish with a clipboard copy
+        // when the original editor has lost focus or stopped processing input.
+        windows_dictation_paste_target_has_focus(target)
+            && windows_window_replies(captured.focused_window)
+            && windows_dictation_paste_target_has_focus(target)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        reactivate_insertion_target(target, false)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_dictation_paste_target_has_focus(target: &SelectionInsertionTarget) -> bool {
+    !target.cancelled.load(std::sync::atomic::Ordering::Acquire)
+        && target.windows.is_some_and(|captured| {
+            capture_windows_selection_target().as_ref() == Some(&captured)
+        })
+}
+
+#[cfg(target_os = "windows")]
+fn windows_window_replies(window: usize) -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_ERRORONEXIT, WM_NULL,
+    };
+
+    const TARGET_REPLY_TIMEOUT_MS: u32 = 120;
+    let replied = unsafe {
+        SendMessageTimeoutW(
+            HWND(window as *mut _),
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
+            TARGET_REPLY_TIMEOUT_MS,
+            None,
+        )
+        .0 != 0
+    };
+    if !replied {
+        log::warn!("[insertion] Windows dictation target did not respond to the input preflight");
+    }
+    replied
 }
 
 fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control: bool) -> bool {
