@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use parking_lot::Mutex;
 
-use crate::asr::wav::encode_wav_16k_mono;
+use crate::asr::wav::encode_wav_16k_mono_pcm_bytes;
 use crate::asr::RawTranscript;
 
 const PCM_SAMPLE_RATE_HZ: u64 = 16_000;
@@ -137,11 +137,8 @@ impl WhisperBatchASR {
     }
 
     /// The buffer must survive a failed transcribe: draining it up front
-    /// would lose the recording on credential or network errors.
     pub async fn transcribe(&self) -> Result<RawTranscript> {
-        // Clone instead of take: ~30s of 16 kHz 16-bit audio is ~960 KB,
-        // called once per session — acceptable.
-        let pcm = self.buffer.lock().clone();
+        let pcm = std::mem::take(&mut *self.buffer.lock());
         if pcm.is_empty() {
             return Ok(RawTranscript {
                 text: String::new(),
@@ -150,10 +147,19 @@ impl WhisperBatchASR {
         }
 
         let result = self.transcribe_inner(&pcm).await;
-        // Clear the buffer only on success. On failure the PCM stays: the
-        // coordinator gets Err, but a re-triggered stop can send again.
-        if result.is_ok() {
-            self.buffer.lock().clear();
+        // Restore the buffer on failure (prepending ahead of any newly arrived
+        // audio) so a re-triggered stop can retry without losing PCM, while
+        // avoiding a full-buffer clone on the success path.
+        if result.is_err() {
+            let mut guard = self.buffer.lock();
+            if guard.is_empty() {
+                *guard = pcm;
+            } else {
+                let trailing = std::mem::take(&mut *guard);
+                let mut combined = pcm;
+                combined.extend_from_slice(&trailing);
+                *guard = combined;
+            }
         }
         result
     }
@@ -174,17 +180,24 @@ impl WhisperBatchASR {
     }
 
     async fn transcribe_chunk(&self, pcm: &[u8]) -> Result<String> {
-        let samples: Vec<i16> = pcm
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
-            .collect();
-        let wav = encode_wav_16k_mono(&samples);
+        let wav = encode_wav_16k_mono_pcm_bytes(pcm);
         let url = transcription_url(&self.base_url, self.endpoint_path.as_deref())?;
         let client = crate::net::http();
 
         let request = match self.request_format {
+            AsrRequestFormat::DeepSeek => {
+                anyhow::ensure!(
+                    pcm_duration_ms(pcm) <= 120_000 && wav.len() <= 8 * 1024 * 1024,
+                    "DeepSeek ASR accepts at most 120 seconds and 8 MiB per upload"
+                );
+                let file = reqwest::multipart::Part::bytes(wav)
+                    .file_name("audio.wav")
+                    .mime_str("audio/wav")?;
+                client
+                    .post(&url)
+                    .bearer_auth(&self.api_key)
+                    .multipart(reqwest::multipart::Form::new().part("file", file))
+            }
             AsrRequestFormat::Multipart => {
                 let wav_part = reqwest::multipart::Part::bytes(wav)
                     .file_name("audio.wav")
@@ -1229,6 +1242,43 @@ mod tests {
 
         let transcript = asr.transcribe().await.unwrap();
         assert_eq!(transcript.text, "openrouter ok");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn deepseek_sends_only_wav_file_to_tools_asr() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream);
+            let text = String::from_utf8_lossy(&request);
+            assert!(text.starts_with("POST /v1/tools/asr HTTP/1.1"));
+            assert!(text
+                .to_ascii_lowercase()
+                .contains("authorization: bearer test-key"));
+            assert!(text.contains("name=\"file\""));
+            for field in ["model", "prompt", "language", "response_format"] {
+                assert!(!text.contains(&format!("name=\"{field}\"")));
+            }
+            assert!(text.contains("RIFF"));
+            write_json_response(
+                &mut stream,
+                r#"{"text":"Shanghai weather","duration_ms":1000}"#,
+            );
+        });
+        let asr = WhisperBatchASR::new(
+            "test-key".into(),
+            format!("http://{addr}/v1"),
+            "deepseek-asr".into(),
+            Some("private hotwords".into()),
+            Some(120_000),
+            true,
+        )
+        .with_request_format(AsrRequestFormat::DeepSeek)
+        .with_endpoint_path("/tools/asr");
+        asr.consume_pcm_chunk(&vec![0; 32_000]);
+        assert_eq!(asr.transcribe().await.unwrap().text, "Shanghai weather");
         server.join().unwrap();
     }
 

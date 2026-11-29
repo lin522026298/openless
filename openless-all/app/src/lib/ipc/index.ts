@@ -64,15 +64,14 @@ export {
 } from './channels';
 
 // history
+export { listHistory, getActivityStats } from './history';
 export {
-  listHistory,
   deleteHistoryEntry,
   clearHistory,
-  getActivityStats,
   readAudioRecording,
   retranscribeRecording,
   applyQuickNoteRepolish,
-} from './history';
+} from '../../api/history';
 
 // vocab
 export {
@@ -103,6 +102,10 @@ export {
   getCapsuleSnapshot,
   setCapsuleTranscriptVisible,
   handleWindowHotkeyEvent,
+  getDictationStyleTarget,
+  getCapsuleStyleMenuRequest,
+  updateDictationStyle,
+  setCapsuleStyleMenu,
 } from './dictation';
 
 // style-packs
@@ -147,6 +150,7 @@ export {
   setDictationHotkey,
   setSelectionPolishHotkey,
   setTranslationHotkey,
+  setSkipAutoStyleHotkey,
   setSwitchStyleHotkey,
   setOpenAppHotkey,
   setQuickNoteHotkey,
@@ -163,24 +167,6 @@ export {
   stopMicrophoneLevelMonitor,
   isWaylandCliMode,
 } from './devices';
-
-// qa
-export {
-  getQaHotkeyLabel,
-  setQaHotkey,
-  qaWindowDismiss,
-  qaWindowSetExpanded,
-  qaGetSnapshot,
-  qaToggleRecording,
-  qaSubmitText,
-  qaSetEditInstructionMode,
-} from './qa';
-
-export {
-  getSelectionPolishPreview,
-  confirmSelectionPolishPreview,
-  cancelSelectionPolishPreview,
-} from './selection-polish-preview';
 
 export {
   getSelectionVoiceIntentPrompt,
