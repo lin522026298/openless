@@ -87,8 +87,9 @@ pub(crate) fn focused_input_identity() -> Option<Vec<i32>> {
 }
 
 /// EM_GETSEL exposes exact UTF-16 coordinates without reading document text.
-/// UIA identity alone cannot establish an insertion position in browser/custom
-/// controls. Those controls deliberately return None instead of a guessed caret.
+/// Custom controls without native offsets are unavailable for exact writes.
+/// Do not infer an offset by moving a UIA range across the document: the
+/// accessibility provider can run on the editor's UI thread after we time out.
 pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -107,7 +108,7 @@ pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
         }
         let class = String::from_utf16_lossy(&class[..size as usize]).to_ascii_lowercase();
         if class != "edit" && !class.starts_with("richedit") {
-            return focused_uia_position();
+            return None;
         }
         let (mut start, mut end) = (u32::MAX, u32::MAX);
         let mut result = 0usize;
@@ -117,50 +118,6 @@ pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
             || start == u32::MAX || end < start { return None; }
         Some((start as u64, (end - start) as u64))
     }
-}
-
-/// UIA character endpoints for browser/custom text controls; reads no document text.
-fn focused_uia_position() -> Option<(u64, u64)> {
-    with_voice_edit_uia(|uia| unsafe {
-        let element = uia
-            .GetFocusedElement()
-            .map_err(|_| "inputTargetUnavailable".to_string())?;
-        let pattern = element
-            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-            .map_err(|_| "inputTargetUnavailable".to_string())?;
-        let ranges = pattern
-            .GetSelection()
-            .map_err(|_| "inputTargetUnavailable".to_string())?;
-        if ranges.Length().unwrap_or(0) != 1 {
-            return Err("inputTargetUnavailable".into());
-        }
-        let selection = ranges
-            .GetElement(0)
-            .map_err(|_| "inputTargetUnavailable".to_string())?;
-        let offset = |endpoint| -> std::result::Result<u64, String> {
-            let range = selection
-                .Clone()
-                .map_err(|_| "inputTargetUnavailable".to_string())?;
-            range
-                .MoveEndpointByRange(TextPatternRangeEndpoint_Start, &selection, endpoint)
-                .map_err(|_| "inputTargetUnavailable".to_string())?;
-            let moved = range
-                .MoveEndpointByUnit(
-                    TextPatternRangeEndpoint_Start,
-                    TextUnit_Character,
-                    -i32::MAX,
-                )
-                .map_err(|_| "inputTargetUnavailable".to_string())?;
-            Ok(u64::from(moved.unsigned_abs()))
-        };
-        let start = offset(TextPatternRangeEndpoint_Start)?;
-        let end = offset(TextPatternRangeEndpoint_End)?;
-        Ok((
-            start,
-            end.checked_sub(start).ok_or("inputTargetUnavailable")?,
-        ))
-    })
-    .ok()
 }
 
 pub(super) fn read_qa_selection() -> Option<String> {
@@ -1296,7 +1253,7 @@ pub(super) fn read_around_cursor_blocking(
     target: Option<crate::selection::SelectionInsertionTarget>,
 ) -> super::ReadOutcome {
     if let Some(target) = target.as_ref() {
-        if !crate::selection::selection_insertion_target_is_current(target) {
+        if !crate::selection::windows_cursor_context_target_is_current(target) {
             return super::ReadOutcome::Unavailable("insertion target changed before capture");
         }
     }
@@ -1322,7 +1279,7 @@ pub(super) fn read_around_cursor_blocking(
             let initial_window = GetForegroundWindow();
             let element = uia.GetFocusedElement()?;
             if let Some(target) = target.as_ref() {
-                if !crate::selection::selection_insertion_target_is_current(target) {
+                if !crate::selection::windows_cursor_context_target_is_current(target) {
                     return Ok(super::ReadOutcome::Unavailable(
                         "insertion target changed before UIA read",
                     ));
@@ -1355,7 +1312,7 @@ pub(super) fn read_around_cursor_blocking(
                 ));
             }
             if let Some(target) = target.as_ref() {
-                if !crate::selection::selection_insertion_target_is_current(target) {
+                if !crate::selection::windows_cursor_context_target_is_current(target) {
                     return Ok(super::ReadOutcome::Unavailable(
                         "insertion target changed during capture",
                     ));

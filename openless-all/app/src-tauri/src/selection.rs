@@ -834,6 +834,18 @@ pub(crate) fn selection_insertion_target_is_current(target: &SelectionInsertionT
     native_input_target_is_current(target)
 }
 
+/// Reading context can use the original window and UIA control when the
+/// editor does not expose a numeric range. Writes still require the exact range.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_cursor_context_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    let has_position = target.dictation_position.lock().is_some();
+    if has_position {
+        selection_insertion_target_is_current(target)
+    } else {
+        native_input_target_is_current(target)
+    }
+}
+
 /// A successful SetValue may change the selection/caret. Its receipt must only
 /// fence cancellation and the original process/window/control, not the old range.
 #[cfg(target_os = "windows")]
